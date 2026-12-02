@@ -82,7 +82,7 @@ def _coerce_metrics(df: pd.DataFrame) -> pd.DataFrame:
 
 def _load_one(root: Path, benchmark: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     base = root / "results" / benchmark
-    raw = pd.read_csv(base / "benchmark_results.csv")
+    raw = pd.read_csv(base / "benchmark_results.csv", float_precision="round_trip", low_memory=False)
     if "n_nonseed" not in raw.columns:
         raise ValueError("Expected corrected non-seed benchmark results")
     instances = pd.read_csv(base / "instances.csv")
@@ -257,7 +257,7 @@ def paired_instances(df: pd.DataFrame, method_a: str, method_b: str) -> pd.DataF
         np.nan,
     )
     paired["a_wins"] = paired["rmse_improvement"] > 0
-    paired["tie"] = np.isclose(paired["rmse_improvement"], 0.0, atol=1e-15, rtol=0.0)
+    paired["tie"] = paired["rmse_improvement"].eq(0.0)
     paired["runtime_ratio_a_over_b"] = np.where(
         paired["runtime_sec_b"] > 0,
         paired["runtime_sec_a"] / paired["runtime_sec_b"],
@@ -339,7 +339,7 @@ def plot_pooled_rmse_boxplot(df: pd.DataFrame, path: Path, title: str) -> None:
     values = [df.loc[df["method"].eq(m), "RMSE"].dropna().to_numpy() for m in methods]
     labels = [paper_label(m) for m in methods]
     fig, ax = plt.subplots(figsize=(9, max(5, 0.36 * len(methods))))
-    ax.boxplot(values, vert=False, labels=labels, showfliers=False, whis=(5, 95))
+    ax.boxplot(values, orientation="horizontal", tick_labels=labels, showfliers=False, whis=(5, 95))
     ax.set_xlabel("RMSE")
     ax.set_title(title)
     ax.grid(axis="x", alpha=0.25)

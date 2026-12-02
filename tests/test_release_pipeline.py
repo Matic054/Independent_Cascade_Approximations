@@ -17,6 +17,7 @@ from analysis.revision_supplementary_analysis import frontier, clipping_summary
 from analysis.plot_clustering_improvement import plot
 from analysis.paired_dmp_uncertainty import block_bootstrap
 from make_paper_benchmark_outputs import process_one
+from analysis.paper_analysis import paired_instances, plot_pooled_rmse_boxplot
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,6 +61,16 @@ class ReleaseTests(unittest.TestCase):
             result=pd.read_csv(t/"test_pooled_metric_medians.csv")
             self.assertEqual(result.iloc[0].method,"dmp_est_r2")
             self.assertAlmostEqual(result.iloc[0].RMSE,.01)
+
+    def test_grouped_analysis_exact_ties(self):
+        df=pd.DataFrame(dict(instance_id=["a","a","b","b"],method=["dmp_est","dmp_est_r2"]*2,RMSE=[.02,np.nextafter(.02,0),.02,.02],MAE=[.01]*4,Spearman=[.9]*4,Pearson=[.9]*4,AUC=[.9]*4,runtime_sec=[.1]*4))
+        paired=paired_instances(df,"dmp_est_r2","dmp_est")
+        self.assertEqual(paired.a_wins.tolist(),[True,False])
+        self.assertEqual(paired.tie.tolist(),[False,True])
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"plot.png"
+            plot_pooled_rmse_boxplot(df,p,"Smoke")
+            self.assertTrue(p.stat().st_size>100)
 
     def test_clustering_figure(self):
         families=["ErdosRenyi","BarabasiAlbert","HolmeKim","StochasticBlockModel","WattsStrogatz"]
