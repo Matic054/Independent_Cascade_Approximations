@@ -6,14 +6,6 @@ import re
 from scipy.stats import spearmanr
 from sklearn.metrics import roc_auc_score
 from edge_probabilities import generate_edge_probabilities
-from data.synthetic_graph_generation import (
-    forest_fire_graph,
-    er_graph,
-    ba_graph,
-    watts_strogatz_graph,
-    equal_sbm_parameters,
-    sbm_graph,
-)
 from GraphIC import (
     ICGraph,
     optimized_independent_cascade,
@@ -41,21 +33,30 @@ from GraphIC import (
     get_best_parameters,
 )
 
-def evaluate_predictions(preds, true_probs, percentile=95):
+def evaluate_predictions(preds, true_probs, percentile=95, *, seed_mask=None):
     preds = np.asarray(preds)
     true_probs = np.asarray(true_probs)
+
+    if preds.shape != true_probs.shape or preds.ndim != 1:
+        raise ValueError('Expected aligned one-dimensional prediction and reference vectors')
+    if not np.isfinite(preds).all() or not np.isfinite(true_probs).all():
+        raise ValueError('Non-finite prediction or reference')
+    if seed_mask is not None:
+        mask = np.asarray(seed_mask, dtype=bool)
+        if mask.shape != preds.shape or mask.all():
+            raise ValueError('Invalid seed mask or no non-seed nodes')
+        preds, true_probs = preds[~mask], true_probs[~mask]
 
     diff = preds - true_probs
 
     rmse = np.sqrt(np.mean(diff * diff))
     mae = np.mean(np.abs(diff))
 
-    pearson = np.corrcoef(preds, true_probs)[0, 1]
-
-    spearman = spearmanr(
-        preds,
-        true_probs,
-    ).statistic
+    if preds.size < 2 or np.ptp(preds) == 0 or np.ptp(true_probs) == 0:
+        pearson = spearman = np.nan
+    else:
+        pearson = np.corrcoef(preds, true_probs)[0, 1]
+        spearman = spearmanr(preds, true_probs).statistic
 
     threshold = np.percentile(true_probs, percentile)
     y_binary = (true_probs >= threshold).astype(np.uint8)
@@ -892,6 +893,15 @@ def load_dataset(
     avg_degree=10,
     ratio=10,
 ):
+    # The original standalone generators are optional and not distributed
+    # with the benchmark data. The tracked synthetic benchmark has its own
+    # generator; only legacy synthetic load_dataset calls need this import.
+    if dataset in {"ForestFire", "ErdosRenyi", "BarabasiAlbert", "WattsStrogatz", "StochasticBlockModel"}:
+        from data.synthetic_graph_generation import (
+            forest_fire_graph, er_graph, ba_graph, watts_strogatz_graph,
+            equal_sbm_parameters, sbm_graph,
+        )
+
     if dataset == "NetHept":
         graph = load_bidirectional_graph(
             "data/NetHEHT.txt",

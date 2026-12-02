@@ -4,12 +4,12 @@ from __future__ import annotations
 
 The functions in this module intentionally use only the final benchmark outputs:
 
-    results/real_world_benchmark/benchmark_results.csv
-    results/real_world_benchmark/instances.csv
-    results/real_world_benchmark/selected_hyperparameters.csv
-    results/synthetic_benchmark/benchmark_results.csv
-    results/synthetic_benchmark/instances.csv
-    results/synthetic_benchmark/selected_hyperparameters.csv
+    results/real_world_revision/benchmark_results.csv
+    results/real_world_revision/instances.csv
+    results/real_world_revision/selected_hyperparameters.csv
+    results/synthetic_revision/benchmark_results.csv
+    results/synthetic_revision/instances.csv
+    results/synthetic_revision/selected_hyperparameters.csv
 
 The large calibration-curve CSVs are not required for the paper-level summary
 figures and paired comparisons generated here.
@@ -62,13 +62,13 @@ def find_repo_root(start: str | Path | None = None) -> Path:
     candidates = [p, *p.parents]
     for candidate in candidates:
         if (
-            (candidate / "results" / "real_world_benchmark" / "benchmark_results.csv").exists()
-            and (candidate / "results" / "synthetic_benchmark" / "benchmark_results.csv").exists()
+            (candidate / "results" / "real_world_revision" / "benchmark_results.csv").exists()
+            and (candidate / "results" / "synthetic_revision" / "benchmark_results.csv").exists()
         ):
             return candidate
     raise FileNotFoundError(
-        "Could not locate the repository root containing results/real_world_benchmark "
-        "and results/synthetic_benchmark."
+        "Could not locate the repository root containing results/real_world_revision "
+        "and results/synthetic_revision."
     )
 
 
@@ -83,6 +83,8 @@ def _coerce_metrics(df: pd.DataFrame) -> pd.DataFrame:
 def _load_one(root: Path, benchmark: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     base = root / "results" / benchmark
     raw = pd.read_csv(base / "benchmark_results.csv")
+    if "n_nonseed" not in raw.columns:
+        raise ValueError("Expected corrected non-seed benchmark results")
     instances = pd.read_csv(base / "instances.csv")
     selected = pd.read_csv(base / "selected_hyperparameters.csv")
 
@@ -128,14 +130,14 @@ def _load_one(root: Path, benchmark: str) -> tuple[pd.DataFrame, pd.DataFrame, p
             errors="coerce",
         )
 
-    ok["benchmark"] = "real" if benchmark == "real_world_benchmark" else "synthetic"
+    ok["benchmark"] = "real" if benchmark == "real_world_revision" else "synthetic"
     return ok, raw, selected
 
 
 def load_all(root: str | Path | None = None) -> dict[str, pd.DataFrame]:
     root = find_repo_root(root)
-    real, real_raw, real_selected = _load_one(root, "real_world_benchmark")
-    synthetic, synthetic_raw, synthetic_selected = _load_one(root, "synthetic_benchmark")
+    real, real_raw, real_selected = _load_one(root, "real_world_revision")
+    synthetic, synthetic_raw, synthetic_selected = _load_one(root, "synthetic_revision")
     return {
         "root": root,
         "real": real,
@@ -507,6 +509,16 @@ def generate_all(root: str | Path | None = None) -> dict[str, Path | pd.DataFram
         ("synthetic", data["synthetic"], "graph_family"),
     ):
         pooled_method_summary(df).to_csv(tables_dir / f"{name}__pooled_method_summary.csv", index=False)
+        # Additional manuscript prose: strict DMP2 wins, pooled model medians and MC runtime.
+        for key in ("instance_id", "setting_id", primary_group):
+            medians = df.groupby([key,"method"]).RMSE.median().unstack("method")
+            target = medians["dmp_est_r2"]
+            others = medians.drop(columns="dmp_est_r2")
+            wins = target.lt(others.min(axis=1))
+            pd.DataFrame({"dmp2_RMSE":target,"best_other_RMSE":others.min(axis=1),"strict_dmp2_win":wins}).to_csv(tables_dir / f"{name}__dmp2_wins_by_{key}.csv")
+        df.groupby("edge_model").RMSE.median().to_csv(tables_dir / f"{name}__pooled_edge_model_rmse.csv")
+        if "mc_runtime_sec" in df:
+            df.drop_duplicates("instance_id").mc_runtime_sec.describe().to_csv(tables_dir / f"{name}__mc_runtime_summary.csv")
         setting_level_summary(df).to_csv(tables_dir / f"{name}__setting_level_summary.csv", index=False)
         grouped_method_summary(df, primary_group).to_csv(tables_dir / f"{name}__by_{primary_group}.csv", index=False)
         grouped_method_summary(df, "edge_model").to_csv(tables_dir / f"{name}__by_edge_model.csv", index=False)
