@@ -1,0 +1,52 @@
+name: Revision rerun smoke test
+on:
+  push:
+    branches: [main, release/journal-revision]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NUMBA_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install benchmark dependencies
+        run: pip install -r requirements-reproduction.txt
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Supplementary pipeline smoke
+        run: |
+          python -m compileall -q GraphIC.py utilities.py revision_rerun.py downstream_im_study.py dmp_matched_horizons.py profile_dmp2_preprocessing.py analysis
+          python downstream_im_study.py --smoke --out smoke_outputs/im
+          python analysis/summarize_downstream_im.py smoke_outputs/im/results.csv --smoke --out smoke_outputs/im_summary
+          python dmp_matched_horizons.py r03 --smoke --output smoke_outputs/matched_horizons
+          python profile_dmp2_preprocessing.py --help
+          python analysis/plot_matched_horizons.py --help
+          python analysis/revision_supplementary_analysis.py --help
+      - name: Download original NetHEPT dataset
+        run: curl -fL --retry 3 https://raw.githubusercontent.com/jxshang/IMPC/master/NetHEPT.txt -o data/NetHEHT.txt
+      - name: Preprocessing smoke on NetHEPT
+        run: |
+          python profile_dmp2_preprocessing.py --datasets NetHept --out smoke_outputs/preprocessing
+          python -c 'import pandas as pd; x=pd.read_csv("smoke_outputs/preprocessing/network_timings.csv").iloc[0]; assert x.directed_triangle_states == 185076 and x.index_bytes == 2220912'
+      - name: Archived held-out replay (three instances)
+        env:
+          RUN_ARCHIVED_SMOKE: '1'
+        run: python -m unittest discover -s tests -p test_revision_rerun.py -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: revision-smoke-outputs
+          path: smoke_outputs/
+          if-no-files-found: ignore

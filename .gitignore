@@ -47,3 +47,11 @@ results/
 # Keep raw datasets out of Git, but retain the download instructions
 data/*
 !data/README.md
+
+# Reproducibility outputs and downloaded archives
+smoke_outputs/
+paper_benchmark_outputs/
+analysis/figures/*
+!analysis/figures/.gitkeep
+analysis/tables/*
+!analysis/tables/.gitkeep

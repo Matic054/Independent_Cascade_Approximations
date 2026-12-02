@@ -6,22 +6,22 @@ held-out IC benchmark CSV files.
 Expected inputs
 ---------------
 Real-world benchmark CSV:
-    results/real_world_benchmark/benchmark_results.csv
+    results/real_world_revision/benchmark_results.csv
 
 Synthetic benchmark CSV:
-    results/synthetic_benchmark/benchmark_results.csv
+    results/synthetic_revision/benchmark_results.csv
 
 Typical use
 -----------
 python make_paper_benchmark_outputs.py \
-    --real results/real_world_benchmark/benchmark_results.csv \
-    --synthetic results/synthetic_benchmark/benchmark_results.csv \
+    --real results/real_world_revision/benchmark_results.csv \
+    --synthetic results/synthetic_revision/benchmark_results.csv \
     --out paper_benchmark_outputs
 
 Optional diffusion-regime breakdowns:
 python make_paper_benchmark_outputs.py \
-    --real results/real_world_benchmark/benchmark_results.csv \
-    --synthetic results/synthetic_benchmark/benchmark_results.csv \
+    --real results/real_world_revision/benchmark_results.csv \
+    --synthetic results/synthetic_revision/benchmark_results.csv \
     --out paper_benchmark_outputs \
     --by-g
 
@@ -111,6 +111,7 @@ def load_benchmark(path: str | Path) -> pd.DataFrame:
         "AUC",
         "runtime_sec",
         "status",
+        "n_nonseed",
     }
     missing = sorted(required - set(df.columns))
     if missing:
@@ -164,6 +165,11 @@ def pooled_medians(df: pd.DataFrame) -> pd.DataFrame:
         Pearson=("Pearson", "median"),
         AUC=("AUC", "median"),
         runtime_sec=("runtime_sec", "median"),
+        N_MAE=("MAE", "count"),
+        N_Spearman=("Spearman", "count"),
+        N_Pearson=("Pearson", "count"),
+        N_AUC=("AUC", "count"),
+        N_runtime=("runtime_sec", "count"),
     ).reset_index()
 
     out = out.sort_values(
@@ -177,6 +183,7 @@ def pooled_medians(df: pd.DataFrame) -> pd.DataFrame:
         "Method",
         out["method"].map(paper_label),
     )
+    out["evaluation_scope"] = "non-seed" if "n_nonseed" in df.columns else "all-node"
     return out
 
 
@@ -212,8 +219,8 @@ def write_summary_table(
     # String formatting is intentional here so the LaTeX output has
     # consistent precision and remains easy to paste into the paper.
     table["N"] = table["N"].astype(int).astype(str)
-    table["RMSE"] = table["RMSE"].map(lambda x: f"{x:.4f}")
-    table["MAE"] = table["MAE"].map(lambda x: f"{x:.4f}")
+    table["RMSE"] = table["RMSE"].map(lambda x: f"{x:.5f}")
+    table["MAE"] = table["MAE"].map(lambda x: f"{x:.5f}")
     table["Spearman"] = table["Spearman"].map(
         lambda x: "--" if pd.isna(x) else f"{x:.5f}"
     )
@@ -227,11 +234,21 @@ def write_summary_table(
         lambda x: "--" if pd.isna(x) else f"{x:.4g}"
     )
 
+    # Identify true ties at full precision, before formatting.
+    for col in METRICS:
+        best = summary[col].min() if col in {"RMSE", "MAE", "runtime_sec"} else summary[col].max()
+        label = "Runtime (s)" if col == "runtime_sec" else col
+        for idx in summary.index[summary[col].eq(best)]:
+            table.loc[idx, label] = r"\textbf{" + table.loc[idx, label] + "}"
+    scope = summary["evaluation_scope"].iloc[0] if "evaluation_scope" in summary else "all-node"
     caption = (
         f"Pooled held-out performance on the {benchmark_title} benchmark. "
+        f"Accuracy metrics are calculated over {scope} nodes. "
         "Entries are medians over all successful held-out instance-level "
         "evaluations. Lower is better for RMSE, MAE, and runtime; higher is "
-        "better for Spearman, Pearson, and AUC."
+        "better for Spearman, Pearson, and AUC. Bold values denote the best "
+        "unrounded values (including exact ties); undefined metrics are excluded "
+        "from their respective medians."
     )
 
     latex = table.to_latex(
@@ -277,11 +294,11 @@ def rmse_boxplot(
 
     # Scale height with number of methods but keep reasonable bounds.
     fig_height = max(5.0, 0.45 * len(methods) + 1.4)
-    fig, ax = plt.subplots(figsize=(8.2, fig_height))
+    fig, ax = plt.subplots(figsize=(9.5, fig_height))
 
     ax.boxplot(
         data,
-        vert=False,
+        orientation="horizontal",
         tick_labels=labels,
         whis=(5, 95),
         showfliers=False,
@@ -289,9 +306,11 @@ def rmse_boxplot(
     )
 
     ax.set_xscale("log")
-    ax.set_xlabel("Held-out RMSE")
-    ax.set_ylabel("Method")
-    ax.set_title(title)
+    scope = "non-seed" if "n_nonseed" in df.columns else "all-node"
+    ax.set_xlabel(f"Held-out RMSE ({scope})", fontsize=15)
+    ax.tick_params(axis="both", labelsize=14)
+    ax.set_ylabel("Method", fontsize=15)
+    ax.set_title(title, fontsize=15)
     ax.grid(axis="x", alpha=0.25)
 
     # Absolute-error guides. These are directly interpretable because

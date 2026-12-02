@@ -56,7 +56,7 @@ DATASETS = (
 IS_DIRECTED = {
     "NetHept": False,
     "WikiVote": True,
-    "Enron": True,
+    "Enron": False,
     "Epinions": True,
     "Slashdot": True,
     "CondMat": False,

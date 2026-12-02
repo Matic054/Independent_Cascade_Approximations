@@ -965,10 +965,13 @@ def dmp_inf(
     prior_probs,
     eps: float = 1e-10,
     max_iter: int = 100,
+    *, diagnostics=None,
 ) -> np.ndarray:
     dtype = np.result_type(graph.prob.dtype, np.float32)
     p0 = _prior_array(graph, prior_probs, dtype=dtype)
     if graph.m == 0:
+        if diagnostics is not None:
+            diagnostics.update(iterations_used=0, converged=True, final_residual=0.0)
         return p0
 
     src = graph.src
@@ -976,7 +979,10 @@ def dmp_inf(
     rev = graph.ensure_reverse()
     m_e = p0[src].copy()
 
+    delta = float('inf')
+    iterations = 0
     for _ in range(int(max_iter)):
+        iterations += 1
         q_e = np.clip(1.0 - p_e * m_e, eps, 1.0)
         prod_incoming = _incoming_log_product(graph, q_e).astype(dtype, copy=False)
 
@@ -995,6 +1001,8 @@ def dmp_inf(
     q_e = np.clip(1.0 - p_e * m_e, eps, 1.0)
     prod_incoming = _incoming_log_product(graph, q_e)
     pi = 1.0 - (1.0 - p0) * prod_incoming
+    if diagnostics is not None:
+        diagnostics.update(iterations_used=iterations, converged=bool(delta <= eps), final_residual=delta)
     return np.clip(pi, 0.0, 1.0)
 
 
@@ -1166,7 +1174,37 @@ def _second_order_incoming(
     return first - pair_overlap
 
 
-def ALE2(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
+def _record_layer(diagnostics, raw):
+    if diagnostics is None:
+        return
+    diagnostics["propagation_updates"] += 1
+    diagnostics["layer_entries"] += raw.size
+    diagnostics["layer_below_zero_count"] += int(np.count_nonzero(raw < 0))
+    diagnostics["layer_above_one_count"] += int(np.count_nonzero(raw > 1))
+    diagnostics["layer_raw_min"] = min(diagnostics["layer_raw_min"], float(raw.min()))
+    diagnostics["layer_raw_max"] = max(diagnostics["layer_raw_max"], float(raw.max()))
+
+
+def _init_clipping(diagnostics):
+    if diagnostics is not None:
+        diagnostics.update(propagation_updates=0, layer_entries=0,
+                           layer_below_zero_count=0, layer_above_one_count=0,
+                           layer_raw_min=float("inf"), layer_raw_max=float("-inf"))
+
+
+def _record_final_clipping(diagnostics, raw, prior):
+    if diagnostics is None:
+        return
+    diagnostics["final_entries"] = raw.size
+    diagnostics["final_below_zero_count"] = int(np.count_nonzero(raw < 0))
+    diagnostics["final_above_one_count"] = int(np.count_nonzero(raw > 1))
+    nonseed = raw[prior != 1]
+    diagnostics["final_nonseed_entries"] = nonseed.size
+    diagnostics["final_nonseed_below_zero_count"] = int(np.count_nonzero(nonseed < 0))
+    diagnostics["final_nonseed_above_one_count"] = int(np.count_nonzero(nonseed > 1))
+
+
+def ALE2(graph: ICGraph, prior_probs, num_steps: int, *, diagnostics=None) -> np.ndarray:
     """Second-order ALE.
 
     This mirrors ``ALE_heuristic`` but replaces the first-order additive
@@ -1187,6 +1225,7 @@ def ALE2(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
     num_steps=1 returns only the initial activation vector, num_steps=2 adds
     one propagated layer, etc.
     """
+    _init_clipping(diagnostics)
     dtype = np.result_type(graph.prob.dtype, np.float32)
     prior = _prior_array(graph, prior_probs, dtype=dtype)
 
@@ -1195,10 +1234,12 @@ def ALE2(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
 
     for _ in range(1, int(num_steps)):
         msg = _second_order_incoming(graph, current, dtype=dtype)
+        _record_layer(diagnostics, msg)
         np.clip(msg, 0.0, 1.0, out=msg)
         current = msg
         result += current
 
+    _record_final_clipping(diagnostics, result, prior)
     return np.clip(result, 0.0, 1.0)
 
 
@@ -1206,7 +1247,8 @@ def ALE2(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
 ALE2_heuristic = ALE2
 
 
-def ALE_heuristic(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
+def ALE_heuristic(graph: ICGraph, prior_probs, num_steps: int, *, diagnostics=None) -> np.ndarray:
+    _init_clipping(diagnostics)
     dtype = np.result_type(graph.prob.dtype, np.float32)
     x = _prior_array(graph, prior_probs, dtype=dtype)
     current_x = x.copy()
@@ -1216,13 +1258,16 @@ def ALE_heuristic(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
     for _ in range(1, int(num_steps)):
         msg.fill(0.0)
         np.add.at(msg, graph.dst, current_x[graph.src] * graph.prob)
+        _record_layer(diagnostics, msg)
         np.clip(msg, 0.0, 1.0, out=msg)
         current_x = msg.copy()
         result += current_x
 
+    _record_final_clipping(diagnostics, result, x)
     return np.clip(result, 0.0, 1.0)
 
 def cavity_ALE(graph, prior_probs, num_steps):
+    """Cavity ALE with num_steps propagation updates (excluding layer zero)."""
     dtype = np.result_type(graph.prob.dtype, np.float32)
     prior = _prior_array(graph, prior_probs, dtype=dtype)
 
@@ -1237,7 +1282,7 @@ def cavity_ALE(graph, prior_probs, num_steps):
 
     result = prior.copy()
 
-    for _ in range(1, int(num_steps)):
+    for _ in range(int(num_steps)):
         # Actual mass arriving at every node from cavity messages
         edge_contrib = prob * h
         node_msg = np.bincount(
@@ -1246,8 +1291,8 @@ def cavity_ALE(graph, prior_probs, num_steps):
             minlength=graph.n
         ).astype(dtype, copy=False)
 
-        np.clip(node_msg, 0.0, 1.0, out=node_msg)
-        result += node_msg
+        # Clip the node readout, but preserve the raw sum for cavity states.
+        result += np.clip(node_msg, 0.0, 1.0)
 
         # For edge u -> v, start from all influence reaching u
         h_new = node_msg[src].copy()
@@ -1261,7 +1306,8 @@ def cavity_ALE(graph, prior_probs, num_steps):
 
     return np.clip(result, 0.0, 1.0)
 
-def modified_ALE(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
+def modified_ALE(graph: ICGraph, prior_probs, num_steps: int, *, diagnostics=None) -> np.ndarray:
+    _init_clipping(diagnostics)
     dtype = np.result_type(graph.prob.dtype, np.float32)
     x = _prior_array(graph, prior_probs, dtype=dtype)
     survival = 1.0 - x
@@ -1270,6 +1316,7 @@ def modified_ALE(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
     for _ in range(int(num_steps)):
         msg.fill(0.0)
         np.add.at(msg, graph.dst, x[graph.src] * graph.prob)
+        _record_layer(diagnostics, msg)
         np.clip(msg, 0.0, 1.0, out=msg)
         survival *= 1.0 - msg
         x = msg.copy()
@@ -1280,7 +1327,7 @@ def modified_ALE(graph: ICGraph, prior_probs, num_steps: int) -> np.ndarray:
 def modified_ALE2(
     graph: ICGraph,
     prior_probs,
-    num_steps: int,
+    num_steps: int, *, diagnostics=None,
 ) -> np.ndarray:
     """Modified ALE with second-order incoming aggregation.
 
@@ -1306,12 +1353,14 @@ def modified_ALE2(
     ``num_steps`` intentionally follows the existing ``modified_ALE``
     convention: each step performs one propagation update.
     """
+    _init_clipping(diagnostics)
     dtype = np.result_type(graph.prob.dtype, np.float32)
     x = _prior_array(graph, prior_probs, dtype=dtype)
     survival = 1.0 - x
 
     for _ in range(int(num_steps)):
         msg = _second_order_incoming(graph, x, dtype=dtype)
+        _record_layer(diagnostics, msg)
         np.clip(msg, 0.0, 1.0, out=msg)
 
         survival *= 1.0 - msg
@@ -2126,6 +2175,7 @@ def sss(
     tol: float = 1e-8,
     max_iter: int = 1000,
     eps: float = 1e-12,
+    *, diagnostics=None,
 ) -> np.ndarray:
     """SteadyStateSpread (SSS).
 
@@ -2150,12 +2200,20 @@ def sss(
     n, src, dst, prob, prior = _arrays(graph, prior_probs)
     state = prior.copy()
 
+    residual = float('inf')
+    iterations = 0
     for _ in range(int(max_iter)):
+        iterations += 1
         new = _sss_step(n, src, dst, prob, prior, state, eps)
-        if np.max(np.abs(new - state)) <= tol:
+        residual = float(np.max(np.abs(new - state)))
+        if residual <= tol:
+            if diagnostics is not None:
+                diagnostics.update(iterations_used=iterations, converged=True, final_residual=residual)
             return new
         state = new
 
+    if diagnostics is not None:
+        diagnostics.update(iterations_used=iterations, converged=False, final_residual=residual)
     return state
 
 
