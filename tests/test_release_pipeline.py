@@ -63,7 +63,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_clustering_figure(self):
         families=["ErdosRenyi","BarabasiAlbert","HolmeKim","StochasticBlockModel","WattsStrogatz"]
-        rows=[dict(domain=f,target_mean_degree=d,target_secondary_activation=g,clustering=.01+.02*i+.001*r,median_rmse_reduction=.001*(i+1)) for g in (.1,.35,.6) for i,f in enumerate(families) for d in (4,10,20) for r in range(5)]
+        rows=[dict(graph_id=f"{f}__d{d}__test__r{r:02d}",domain=f,target_mean_degree=d,target_secondary_activation=g,clustering=.01+.02*i+.001*r,median_rmse_reduction=.001*(i+1)) for g in (.1,.35,.6) for i,f in enumerate(families) for d in (4,10,20) for r in range(5)]
         real=[dict(domain=str(i),clustering=.1*i,median_rmse_reduction=.001*i) for i in range(7)]
         with tempfile.TemporaryDirectory() as tmp:
             t=Path(tmp)
@@ -71,6 +71,10 @@ class ReleaseTests(unittest.TestCase):
             pd.DataFrame(real).to_csv(t/"real.csv",index=False)
             plot(t/"synthetic.csv",t/"real.csv",t/"figure.pdf")
             self.assertTrue((t/"figure.pdf").stat().st_size>100)
+            # Historical archive omits the explicit target degree column.
+            pd.DataFrame(rows).drop(columns="target_mean_degree").to_csv(t/"legacy.csv",index=False)
+            plot(t/"legacy.csv",t/"real.csv",t/"legacy.pdf")
+            self.assertTrue((t/"legacy.pdf").stat().st_size>100)
 
     def test_matched_horizon_figure(self):
         with tempfile.TemporaryDirectory() as tmp:

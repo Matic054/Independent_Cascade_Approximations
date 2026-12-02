@@ -9,6 +9,15 @@ import pandas as pd
 
 def plot(synthetic, real, output):
     synth, rw = pd.read_csv(synthetic), pd.read_csv(real)
+    # Earlier archived summaries encode target degree in graph_id only.
+    if "target_mean_degree" not in synth:
+        if "graph_id" not in synth:
+            raise ValueError("Expected target_mean_degree or archived graph_id")
+        synth["target_mean_degree"] = pd.to_numeric(
+            synth.graph_id.str.extract(r"__d(4|10|20)__test__r\d+$")[0], errors="coerce"
+        )
+    if not synth.target_mean_degree.isin([4, 10, 20]).all():
+        raise ValueError("Unexpected or missing target mean degree")
     families = ["ErdosRenyi", "BarabasiAlbert", "HolmeKim", "StochasticBlockModel", "WattsStrogatz"]
     labels = ["Erdős–Rényi", "Barabási–Albert", "Holme–Kim", "SBM", "Watts–Strogatz"]
     colors = dict(zip(families, ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd"]))
